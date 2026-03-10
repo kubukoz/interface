@@ -9,6 +9,7 @@ import coursier._
 import coursierapi.{Credentials, Logger, SimpleLogger}
 import coursier.cache.loggers.RefreshLogger
 import coursier.cache.{ArchiveCache, CacheDefaults, CacheLogger, FileCache, UnArchiver}
+import coursier.credentials.{Credentials => CoursierCredentials, DirectCredentials => CoursierDirectCredentials, FileCredentials => CoursierFileCredentials, Password}
 import coursier.core.{Authentication, Configuration, DependencyManagement, Extension, MinimizedExclusions, Publication, Version}
 import coursier.error.{CoursierError, FetchError, ResolutionError}
 import coursier.ivy.IvyRepository
@@ -228,6 +229,56 @@ object ApiHelper {
   def credentials(credentials: Credentials): Authentication =
     Authentication(credentials.getUser, credentials.getPassword)
 
+  def directCredentials(api: coursierapi.DirectCredentials): CoursierDirectCredentials =
+    CoursierDirectCredentials(
+      host = api.getHost,
+      usernameOpt = Option(api.getUsername),
+      passwordOpt = Option(api.getPassword).map(Password(_)),
+      realm = Option(api.getRealm),
+      optional = api.isOptional,
+      matchHost = api.isMatchHost,
+      httpsOnly = api.isHttpsOnly,
+      passOnRedirect = api.isPassOnRedirect
+    )
+
+  def directCredentials(c: CoursierDirectCredentials): coursierapi.DirectCredentials =
+    coursierapi.DirectCredentials.of(
+      c.host,
+      c.usernameOpt.orNull,
+      c.passwordOpt.map(_.value).orNull
+    )
+      .withRealm(c.realm.orNull)
+      .withOptional(c.optional)
+      .withMatchHost(c.matchHost)
+      .withHttpsOnly(c.httpsOnly)
+      .withPassOnRedirect(c.passOnRedirect)
+
+  def fileCredentials(api: coursierapi.FileCredentials): CoursierFileCredentials =
+    CoursierFileCredentials(api.getPath, api.isOptional)
+
+  def fileCredentials(c: CoursierFileCredentials): coursierapi.FileCredentials =
+    coursierapi.FileCredentials.of(c.path, c.optional)
+
+  def credentialsList(apiList: ju.List[coursierapi.CredentialSource]): Seq[CoursierCredentials] =
+    apiList.asScala.map {
+      case d: coursierapi.DirectCredentials => directCredentials(d)
+      case f: coursierapi.FileCredentials => fileCredentials(f)
+      case other => throw new Exception(s"Unrecognized credential source: $other")
+    }.toVector
+
+  def credentialSourceList(creds: Seq[CoursierCredentials]): ju.List[coursierapi.CredentialSource] = {
+    val list = new ju.ArrayList[coursierapi.CredentialSource]
+    creds.foreach {
+      case d: CoursierDirectCredentials => list.add(directCredentials(d))
+      case f: CoursierFileCredentials => list.add(fileCredentials(f))
+      case other => // skip unknown credential types
+    }
+    list
+  }
+
+  def defaultCredentials(): ju.List[coursierapi.CredentialSource] =
+    credentialSourceList(CacheDefaults.credentials)
+
   def repository(repo: Repository): coursierapi.Repository =
     repo match {
       case mvn: MavenRepository =>
@@ -340,6 +391,7 @@ object ApiHelper {
       .withPool(cache.getPool)
       .withLocation(cache.getLocation)
       .withLogger(loggerOpt.getOrElse(CacheLogger.nop))
+      .withCredentials(credentialsList(cache.getCredentials))
   }
 
   def cache(cache: FileCache[Task]): coursierapi.Cache = {
@@ -353,6 +405,7 @@ object ApiHelper {
       .withPool(cache.pool)
       .withLocation(cache.location)
       .withLogger(loggerOpt.orNull)
+      .withCredentials(credentialSourceList(cache.credentials).asScala.toArray: _*)
   }
 
   def fetch(fetch: coursierapi.Fetch): Fetch[Task] = {
